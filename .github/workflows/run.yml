@@ -7,29 +7,53 @@ on:
     types: started
   workflow_dispatch:
   schedule:
-    - cron: 35 2 * * *
+    - cron: 35 2 * * *   # 北京时间 10:35 主跑
+    - cron: 35 8 * * *   # 北京时间 16:35 兜底（主跑被 GitHub 丢弃时补上）
+concurrency:
+  group: cloud189-signin-${{ github.repository }}
+  cancel-in-progress: false
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
     steps:
+      - name: 📅 获取北京时间日期
+        id: date
+        shell: bash
+        run: echo "today=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+
+      - name: ✅ 恢复今日成功标记
+        id: cache-signed
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/cloud189-signin
+          key: cloud189-signed-${{ steps.date.outputs.today }}
+
+      - name: 💤 今日已完成签到
+        if: steps.cache-signed.outputs.cache-hit == 'true'
+        run: echo "今日已全部签到成功，跳过重复执行。"
+
       - name: 🔀 random delay 0-300 seconds
+        if: steps.cache-signed.outputs.cache-hit != 'true'
         run: sleep $((RANDOM % 301))
 
       - name: 🔌 Check out code
+        if: steps.cache-signed.outputs.cache-hit != 'true'
         uses: actions/checkout@main
 
       - name: 🔨 Setup Node.js environment
+        if: steps.cache-signed.outputs.cache-hit != 'true'
         uses: actions/setup-node@main
         with:
           node-version: 18
           cache: npm
 
       - name: 👾 Check if Debug is true
-        if: vars.debug == '1'
+        if: vars.debug == '1' && steps.cache-signed.outputs.cache-hit != 'true'
         run: |
           echo "CLOUD189_VERBOSE=1" >> $GITHUB_ENV
       
       - name: 📹 Restore cached Cookie
+        if: steps.cache-signed.outputs.cache-hit != 'true'
         id: cache-cookie-restore
         uses: actions/cache/restore@v4
         with:
@@ -38,6 +62,7 @@ jobs:
           restore-keys: cloud189-token-
 
       - name: 🔧 Init secrets
+        if: steps.cache-signed.outputs.cache-hit != 'true'
         env:
           TY_USERNAME_1: ${{ secrets.TY_USERNAME_1 }}
           TY_PASSWORD_1: ${{ secrets.TY_PASSWORD_1 }}
@@ -50,30 +75,45 @@ jobs:
           } > .env
 
       - name: 📡 Init dependencies
+        if: steps.cache-signed.outputs.cache-hit != 'true'
         run: npm install
 
       - name: 🚀 Run
+        if: steps.cache-signed.outputs.cache-hit != 'true'
         uses: nick-fields/retry@master
         with:
           timeout_minutes: 30
           max_attempts: 3
           command: npm start
 
+      - name: 🏷️ 生成今日成功标记
+        if: success() && steps.cache-signed.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .cache/cloud189-signin
+          echo "${{ steps.date.outputs.today }}" > .cache/cloud189-signin/success
+
+      - name: 💾 保存今日成功标记
+        if: success() && steps.cache-signed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/cloud189-signin
+          key: cloud189-signed-${{ steps.date.outputs.today }}
+
       - name: 🔑 Compute token hash
-        if: always()
+        if: always() && steps.cache-signed.outputs.cache-hit != 'true'
         run: |
           NEW_HASH=$(find .token -name '*.json' -exec sha256sum {} \; 2>/dev/null | sha256sum | cut -d' ' -f1)
           echo "TOKEN_HASH=${NEW_HASH}" >> $GITHUB_ENV
 
       - name: 📹 Save cached Cookie
-        if: always() && env.TOKEN_HASH != ''
+        if: always() && env.TOKEN_HASH != '' && steps.cache-signed.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: .token
           key: cloud189-token-${{ env.TOKEN_HASH }}
 
       - name: 🚗 Keep Running
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' && steps.cache-signed.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
           git config --local user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
